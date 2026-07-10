@@ -2,11 +2,16 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useAuth } from "@/context/auth-context";
+import { queryDocuments, getDocument } from "@/lib/firebase/firestore";
+import { where, type DocumentData } from "firebase/firestore";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import { handleAppError } from "@/lib/utils/error-handler";
 import {
   ResponsiveContainer,
   RadarChart,
@@ -32,8 +37,8 @@ import {
   ArrowUpRight
 } from "lucide-react";
 
-// Mock Data
-const radarData = [
+// Mock Fallback Data in case Firestore database is empty
+const defaultRadarData = [
   { subject: "Communication", score: 85 },
   { subject: "Technical", score: 76 },
   { subject: "Problem Solving", score: 80 },
@@ -41,7 +46,7 @@ const radarData = [
   { subject: "Grammar", score: 78 },
 ];
 
-const progressData = [
+const defaultProgressData = [
   { name: "Session 1", score: 62 },
   { name: "Session 2", score: 65 },
   { name: "Session 3", score: 68 },
@@ -50,59 +55,212 @@ const progressData = [
   { name: "Session 6", score: 78 },
 ];
 
-const recentInterviews = [
-  {
-    id: "int-101",
-    role: "Senior Frontend Engineer",
-    company: "Vercel-Mock",
-    date: "July 28, 2026",
-    score: 82,
-    status: "Completed",
-  },
-  {
-    id: "int-102",
-    role: "Fullstack Developer",
-    company: "Stripe-Mock",
-    date: "July 20, 2026",
-    score: 75,
-    status: "Completed",
-  },
-  {
-    id: "int-103",
-    role: "React Native Developer",
-    company: "Framer-Mock",
-    date: "July 12, 2026",
-    score: 68,
-    status: "Completed",
-  },
-];
-
 export default function DashboardPage() {
+  const { user, loading: authLoading } = useAuth();
   const [mounted, setMounted] = useState(false);
 
+  // Firestore fetched records
+  const [atsScans, setAtsScans] = useState<DocumentData[]>([]);
+  const [interviews, setInterviews] = useState<DocumentData[]>([]);
+  const [latestResume, setLatestResume] = useState<DocumentData | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [userName, setUserName] = useState("");
+
+  // Latest states for status widgets
+  const [atsScore, setAtsScore] = useState<number | null>(null);
+  const [atsTitle, setAtsTitle] = useState<string | null>(null);
+  const [atsGaps, setAtsGaps] = useState<number>(0);
+  const [latestInterview, setLatestInterview] = useState<{ role: string; currentQuestion: number; status: string } | null>(null);
+
   useEffect(() => {
-    setMounted(true);
+    const timer = setTimeout(() => setMounted(true), 0);
+    return () => clearTimeout(timer);
   }, []);
+
+  useEffect(() => {
+    if (authLoading || !user) return;
+
+    const loadAnalyticsData = async () => {
+      try {
+        setErrorMsg(null);
+        
+        // Fetch User Info
+        const userRes = await getDocument("users", user.uid);
+        if (!userRes.error && userRes.data) {
+          setUserName(userRes.data.name || "");
+        }
+
+        // 1. Fetch Resumes
+        const resRes = await queryDocuments("resumes", where("userId", "==", user.uid));
+        if (!resRes.error && resRes.data && resRes.data.length > 0) {
+          const sortedRes = [...resRes.data].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+          setLatestResume(sortedRes[0]);
+        }
+
+        // 2. Fetch ATS Scans
+        const atsRes = await queryDocuments("atsReports", where("userId", "==", user.uid));
+        if (!atsRes.error && atsRes.data) {
+          setAtsScans(atsRes.data);
+          
+          if (atsRes.data.length > 0) {
+            const sortedAts = [...atsRes.data].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+            const latestAts = sortedAts[0];
+            if (latestAts && latestAts.analysis) {
+              setAtsScore(latestAts.analysis.score);
+              setAtsTitle(latestAts.jobTitle || "Target Position");
+              setAtsGaps(latestAts.analysis.missingSkills?.length || 0);
+            }
+          }
+        }
+
+        // 3. Fetch Interview Sessions
+        const intRes = await queryDocuments("interviewSessions", where("userId", "==", user.uid));
+        if (!intRes.error && intRes.data) {
+          setInterviews(intRes.data);
+
+          if (intRes.data.length > 0) {
+            const sortedInt = [...intRes.data].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+            const latestInt = sortedInt[0];
+            if (latestInt) {
+              setLatestInterview({
+                role: latestInt.role || "Mock Prep",
+                currentQuestion: latestInt.currentQuestion || 1,
+                status: latestInt.status || "active"
+              });
+            }
+          }
+        }
+      } catch (err) {
+        const parsedErr = handleAppError(err);
+        setErrorMsg(parsedErr.friendlyMessage);
+      } finally {
+        setLoadingAnalytics(false);
+      }
+    };
+
+    loadAnalyticsData();
+  }, [user, authLoading]);
+
+  // Analytics Calculations
+  const totalInterviews = interviews.length;
+  const completedInterviews = interviews.filter(i => i.status === "completed").length;
+  
+  const completedAts = atsScans.filter(a => a.analysis && typeof a.analysis.score === "number");
+  const avgAtsScore = completedAts.length > 0
+    ? Math.round(completedAts.reduce((sum, item) => sum + item.analysis.score, 0) / completedAts.length)
+    : 0;
+
+  const completedInt = interviews.filter(i => i.status === "completed" && i.evaluation);
+  const avgIntScore = completedInt.length > 0
+    ? Math.round(completedInt.reduce((sum, item) => sum + item.evaluation.overallScore, 0) / completedInt.length)
+    : 0;
+
+  const resumeScoreVal = latestResume ? (latestResume.score || 70) : 0;
+
+  // Radar Data
+  let commSum = 0, techSum = 0, probSum = 0, confSum = 0, gramSum = 0;
+  completedInt.forEach(i => {
+    commSum += i.evaluation.communication || 0;
+    techSum += i.evaluation.technical || 0;
+    probSum += i.evaluation.problemSolving || 0;
+    confSum += i.evaluation.confidence || 0;
+    gramSum += i.evaluation.grammar || 0;
+  });
+  const len = completedInt.length || 1;
+  const radarData = completedInt.length > 0 ? [
+    { subject: "Communication", score: Math.round(commSum / len) },
+    { subject: "Technical", score: Math.round(techSum / len) },
+    { subject: "Problem Solving", score: Math.round(probSum / len) },
+    { subject: "Confidence", score: Math.round(confSum / len) },
+    { subject: "Grammar", score: Math.round(gramSum / len) },
+  ] : defaultRadarData;
+
+  // Trend Data (Line Data)
+  const sortedCompleted = [...completedInt].sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+  const progressData = sortedCompleted.length > 0
+    ? sortedCompleted.map((item, idx) => ({
+        name: `Session ${idx + 1}`,
+        score: item.evaluation.overallScore
+      }))
+    : defaultProgressData;
+
+  // Recent Interviews
+  const sortedIntDesc = [...interviews].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  const displayRecentInterviews = sortedIntDesc.slice(0, 3).map(i => {
+    const scoreVal = i.status === "completed" ? (i.evaluation?.overallScore || 0) : Math.round(((i.currentQuestion || 1) / 10) * 100);
+    return {
+      id: i.id || "int",
+      role: (i.role || "Frontend").toUpperCase() + " Prep",
+      company: i.status === "completed" ? "Completed Round" : `Active (${i.currentQuestion}/10)`,
+      date: i.createdAt?.seconds ? new Date(i.createdAt.seconds * 1000).toLocaleDateString() : "Recent",
+      score: scoreVal,
+      status: i.status || "active"
+    };
+  });
+
+  if (loadingAnalytics) {
+    return (
+      <DashboardShell>
+        <div className="space-y-8 animate-pulse">
+          {/* Welcome Banner Skeleton */}
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div className="space-y-2">
+              <Skeleton className="h-8 w-64" />
+              <Skeleton className="h-4 w-96" />
+            </div>
+            <div className="flex gap-3">
+              <Skeleton className="h-10 w-28" />
+              <Skeleton className="h-10 w-28" />
+            </div>
+          </div>
+          {/* Cards Skeleton */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <Skeleton className="h-36 w-full" />
+            <Skeleton className="h-36 w-full" />
+            <Skeleton className="h-36 w-full" />
+          </div>
+          {/* Charts Skeleton */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Skeleton className="h-[380px] w-full" />
+            <Skeleton className="h-[380px] w-full" />
+          </div>
+          {/* Table Skeleton */}
+          <Skeleton className="h-64 w-full" />
+        </div>
+      </DashboardShell>
+    );
+  }
 
   return (
     <DashboardShell>
       <div className="space-y-8 animate-in fade-in duration-300">
         
+        {/* Error Alert block if any */}
+        {errorMsg && (
+          <div className="bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 p-4 rounded-lg flex items-center gap-2 text-xs font-semibold">
+            <AlertCircle className="h-4 w-4 text-red-500 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         {/* Welcome Banner */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">Welcome back, Jane</h2>
+            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">
+              Welcome back, {userName || user?.displayName || user?.email?.split("@")[0] || "Candidate"}
+            </h2>
             <p className="text-sm text-muted-foreground">Here is a review of your interview readiness and parsing scores.</p>
           </div>
           <div className="flex gap-3">
             <Link href="/resume">
-              <Button variant="outline" className="gap-2">
+              <Button variant="outline" className="gap-2" aria-label="Upload Resume">
                 <FileUp className="h-4 w-4" />
                 <span>Upload Resume</span>
               </Button>
             </Link>
             <Link href="/interview">
-              <Button className="gap-2">
+              <Button className="gap-2" aria-label="Practice Mock Interview">
                 <Play className="h-4 w-4 fill-current" />
                 <span>Practice Mock</span>
               </Button>
@@ -112,24 +270,30 @@ export default function DashboardPage() {
 
         {/* TOP ROW STAT CARDS */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* Readiness Circle Gauge */}
+          {/* Latest Interview Widget */}
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold tracking-wide uppercase text-muted-foreground">
-                Interview Readiness
+                Latest Interview
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-baseline gap-2">
-                <span className="text-4xl font-extrabold tracking-tight">78%</span>
-                <Badge variant="success" className="text-[10px] py-0 px-1.5 flex items-center gap-1">
-                  <TrendingUp className="h-3 w-3" />
-                  <span>+6%</span>
+                <span className="text-4xl font-extrabold tracking-tight">
+                  {latestInterview ? `${Math.round((latestInterview.currentQuestion / 10) * 100)}%` : "0%"}
+                </span>
+                <Badge
+                  variant={latestInterview?.status === "completed" ? "success" : "warning"}
+                  className="text-[10px] py-0 px-1.5 flex items-center gap-0.5 uppercase font-bold"
+                >
+                  <span>{latestInterview ? latestInterview.status : "No session"}</span>
                 </Badge>
               </div>
-              <Progress value={78} />
-              <p className="text-xs text-muted-foreground">
-                Based on communication metrics, grammar consistency, and keyword density.
+              <Progress value={latestInterview ? (latestInterview.currentQuestion / 10) * 100 : 0} />
+              <p className="text-xs text-muted-foreground truncate">
+                {latestInterview
+                  ? `Role: ${latestInterview.role.toUpperCase()} (${latestInterview.currentQuestion}/10 Answered)`
+                  : "Start an adaptive mock round to get graded"}
               </p>
             </CardContent>
           </Card>
@@ -143,38 +307,61 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-baseline gap-2">
-                <span className="text-4xl font-extrabold tracking-tight">85%</span>
-                <Badge variant="warning" className="text-[10px] py-0 px-1.5 flex items-center gap-0.5">
+                <span className="text-4xl font-extrabold tracking-tight">
+                  {atsScore !== null ? `${atsScore}%` : "0%"}
+                </span>
+                <Badge
+                  variant={atsScore !== null && atsScore >= 80 ? "success" : "warning"}
+                  className="text-[10px] py-0 px-1.5 flex items-center gap-0.5"
+                >
                   <AlertCircle className="h-3 w-3" />
-                  <span>2 Gaps</span>
+                  <span>{atsScore !== null ? `${atsGaps} Gaps` : "No scans"}</span>
                 </Badge>
               </div>
-              <Progress value={85} />
-              <p className="text-xs text-muted-foreground truncate">
-                Target: Senior Frontend Engineer at Vercel
+              <Progress value={atsScore || 0} />
+              <p className="text-xs text-muted-foreground truncate animate-in fade-in">
+                {atsScore !== null ? `Target: ${atsTitle}` : "Target: Run compliance check"}
               </p>
             </CardContent>
           </Card>
 
-          {/* Quick Stats Summary */}
+          {/* Activity Quick Overview */}
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold tracking-wide uppercase text-muted-foreground">
-                Activity Quick Overview
+                Analytics Summary
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-3 pt-1">
-              <div className="flex justify-between items-center text-sm border-b border-border/40 pb-2">
+            <CardContent className="space-y-2 pt-1 text-xs">
+              <div className="flex justify-between items-center border-b border-border/40 pb-1.5">
                 <span className="text-muted-foreground flex items-center gap-1.5">
-                  <Clock className="h-4 w-4" /> Completed Sessions
+                  <Clock className="h-3.5 w-3.5" /> Total Interviews
                 </span>
-                <span className="font-semibold text-foreground">6 Rounds</span>
+                <span className="font-bold text-foreground">{totalInterviews} rounds</span>
               </div>
-              <div className="flex justify-between items-center text-sm">
+              <div className="flex justify-between items-center border-b border-border/40 pb-1.5">
                 <span className="text-muted-foreground flex items-center gap-1.5">
-                  <Search className="h-4 w-4" /> ATS Scans Conducted
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-500" /> Completed Rounds
                 </span>
-                <span className="font-semibold text-foreground">4 Checks</span>
+                <span className="font-bold text-foreground">{completedInterviews} sessions</span>
+              </div>
+              <div className="flex justify-between items-center border-b border-border/40 pb-1.5">
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <Search className="h-3.5 w-3.5" /> Avg ATS Score
+                </span>
+                <span className="font-bold text-foreground">{avgAtsScore}%</span>
+              </div>
+              <div className="flex justify-between items-center border-b border-border/40 pb-1.5">
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <TrendingUp className="h-3.5 w-3.5 text-indigo-500" /> Avg Mock Score
+                </span>
+                <span className="font-bold text-foreground">{avgIntScore}%</span>
+              </div>
+              <div className="flex justify-between items-center pt-0.5">
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <AlertCircle className="h-3.5 w-3.5" /> Resume Completeness
+                </span>
+                <span className="font-bold text-foreground">{resumeScoreVal}%</span>
               </div>
             </CardContent>
           </Card>
@@ -269,38 +456,48 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent className="p-0 border-t border-border/40">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+              <table className="w-full text-left text-sm" aria-label="Recent Mock Interviews Table">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-muted-foreground font-semibold">
                     <th className="px-6 py-3">Role Target</th>
-                    <th className="px-6 py-3">Fictitious Employer</th>
+                    <th className="px-6 py-3">Employer / Status</th>
                     <th className="px-6 py-3">Date Taken</th>
                     <th className="px-6 py-3">Mock Score</th>
                     <th className="px-6 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {recentInterviews.map((session) => (
-                    <tr key={session.id} className="hover:bg-muted/20 transition-colors">
-                      <td className="px-6 py-4 font-medium text-foreground">{session.role}</td>
-                      <td className="px-6 py-4 text-muted-foreground">{session.company}</td>
-                      <td className="px-6 py-4 text-muted-foreground">{session.date}</td>
-                      <td className="px-6 py-4">
-                        <Badge
-                          variant={session.score >= 80 ? "success" : session.score >= 70 ? "warning" : "destructive"}
-                        >
-                          {session.score} / 100
-                        </Badge>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <Link href={`/interview/${session.id}/feedback`}>
-                          <Button variant="outline" size="sm" className="h-8 text-xs font-semibold">
-                            View Feedback
-                          </Button>
-                        </Link>
+                  {displayRecentInterviews.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-6 py-12 text-center text-muted-foreground">
+                        <AlertCircle className="h-8 w-8 mx-auto text-muted-foreground/30 mb-2" />
+                        <p className="text-sm font-semibold">No recent mock sessions</p>
+                        <p className="text-xs">Start a practice mock session from the dashboard to track your performance.</p>
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    displayRecentInterviews.map((session) => (
+                      <tr key={session.id} className="hover:bg-muted/20 transition-colors">
+                        <td className="px-6 py-4 font-medium text-foreground">{session.role}</td>
+                        <td className="px-6 py-4 text-muted-foreground">{session.company}</td>
+                        <td className="px-6 py-4 text-muted-foreground">{session.date}</td>
+                        <td className="px-6 py-4">
+                          <Badge
+                            variant={session.score >= 80 ? "success" : session.score >= 70 ? "warning" : "destructive"}
+                          >
+                            {session.score} / 100
+                          </Badge>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <Link href={session.status === "active" ? `/interview?sessionId=${session.id}` : `/interview/${session.id}/feedback`}>
+                            <Button variant="outline" size="sm" className="h-8 text-xs font-semibold">
+                              {session.status === "active" ? "Resume Prep" : "View Feedback"}
+                            </Button>
+                          </Link>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

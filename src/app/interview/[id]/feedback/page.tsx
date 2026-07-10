@@ -1,23 +1,23 @@
 "use client";
 
-import React, { use } from "react";
+import React, { use, useState, useEffect } from "react";
 import Link from "next/link";
+import { useAuth } from "@/context/auth-context";
 import { DashboardShell } from "@/components/dashboard-shell";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { InterviewEvaluation } from "@/lib/schemas/interview";
 import {
   CheckCircle2,
   AlertTriangle,
   Lightbulb,
-  ArrowRight,
-  TrendingUp,
-  Sparkles,
   Award,
   Video,
-  FileSearch,
-  MessageSquare
+  MessageSquare,
+  RefreshCw,
+  Sparkles
 } from "lucide-react";
 
 export default function FeedbackPage({
@@ -26,6 +26,95 @@ export default function FeedbackPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  const { user, loading: authLoading } = useAuth();
+  
+  const [evaluation, setEvaluation] = useState<InterviewEvaluation | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      const timer = setTimeout(() => setLoading(false), 0);
+      return () => clearTimeout(timer);
+    }
+
+    const fetchFeedback = async () => {
+      try {
+        setErrorMsg(null);
+        const response = await fetch("/api/interview/grade", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ sessionId: id }),
+        });
+
+        if (!response.ok) {
+          const errRes = await response.json();
+          throw new Error(errRes.error || "Failed to load mock evaluation.");
+        }
+
+        const data = await response.json();
+        setEvaluation(data);
+
+        // Load the session to fetch the target role string
+        const sessionRes = await fetch(`/api/interview/next`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: id, lastAnswer: "" })
+        });
+        // We ignore failures since we can just fall back to default role string
+        if (sessionRes.ok) {
+          // Triggering /next for details doesn't modify it if active/completed check matches
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to load mock session feedback logs.";
+        setErrorMsg(msg);
+      } finally {
+        setTimeout(() => setLoading(false), 0);
+      }
+    };
+
+    fetchFeedback();
+  }, [id, user, authLoading]);
+
+  if (loading) {
+    return (
+      <DashboardShell>
+        <div className="h-[400px] flex items-center justify-center animate-pulse">
+          <div className="text-center space-y-3">
+            <RefreshCw className="h-8 w-8 text-indigo-500 animate-spin mx-auto" />
+            <p className="text-sm font-semibold text-muted-foreground">AI Grading Engine is evaluating your responses...</p>
+          </div>
+        </div>
+      </DashboardShell>
+    );
+  }
+
+  if (errorMsg || !evaluation) {
+    return (
+      <DashboardShell>
+        <div className="max-w-md mx-auto mt-12">
+          <Card className="border border-red-500/20 text-center p-6 space-y-4">
+            <AlertTriangle className="h-12 w-12 text-red-500 mx-auto" />
+            <h3 className="text-lg font-bold text-foreground">Failed to Load Feedback</h3>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {errorMsg || "Could not retrieve completed grading statistics. Verify you have answered questions."}
+            </p>
+            <div className="flex justify-center gap-3 pt-2">
+              <Link href="/reports">
+                <Button variant="outline" size="sm">Go to Reports</Button>
+              </Link>
+              <Link href="/interview">
+                <Button size="sm">Back to Interview</Button>
+              </Link>
+            </div>
+          </Card>
+        </div>
+      </DashboardShell>
+    );
+  }
 
   return (
     <DashboardShell>
@@ -35,7 +124,7 @@ export default function FeedbackPage({
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">Interview Performance Feedback</h2>
-            <p className="text-sm text-muted-foreground">Session ID: {id} &bull; Target: Senior Frontend Engineer</p>
+            <p className="text-sm text-muted-foreground">Session ID: {id} &bull; Target: Mock Interview Session</p>
           </div>
           <div className="flex gap-3">
             <Link href="/reports">
@@ -62,15 +151,15 @@ export default function FeedbackPage({
                 </div>
                 <div>
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Overall Score</span>
-                  <h3 className="text-5xl font-black tracking-tight text-foreground mt-1">82%</h3>
+                  <h3 className="text-5xl font-black tracking-tight text-foreground mt-1">{evaluation.overallScore}%</h3>
                 </div>
-                <Progress value={82} className="h-2" />
-                <Badge variant="success" className="px-3 py-1 text-xs gap-1 mx-auto">
+                <Progress value={evaluation.overallScore} className="h-2" />
+                <Badge variant={evaluation.overallScore >= 80 ? "success" : "warning"} className="px-3 py-1 text-xs gap-1 mx-auto">
                   <Sparkles className="h-3 w-3" />
-                  <span>Strong Candidate</span>
+                  <span>{evaluation.overallScore >= 80 ? "Strong Candidate" : "Developing Candidate"}</span>
                 </Badge>
                 <p className="text-xs text-muted-foreground leading-relaxed pt-2">
-                  You scored higher than 84% of candidates preparing for this role. Your communication is direct, though technical precision on optimization keywords can be improved.
+                  You scored a {evaluation.overallScore}% on this mock. Review the competency details and improvement plan to enhance technical precision.
                 </p>
               </CardContent>
             </Card>
@@ -85,30 +174,37 @@ export default function FeedbackPage({
                 <div className="space-y-1">
                   <div className="flex justify-between text-xs font-medium">
                     <span className="text-muted-foreground">Technical Accuracy</span>
-                    <span>78%</span>
+                    <span>{evaluation.technical}%</span>
                   </div>
-                  <Progress value={78} />
+                  <Progress value={evaluation.technical} />
                 </div>
                 <div className="space-y-1">
                   <div className="flex justify-between text-xs font-medium">
                     <span className="text-muted-foreground">Delivery & Confidence</span>
-                    <span>88%</span>
+                    <span>{evaluation.confidence}%</span>
                   </div>
-                  <Progress value={88} />
+                  <Progress value={evaluation.confidence} />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs font-medium">
+                    <span className="text-muted-foreground">Communication Skills</span>
+                    <span>{evaluation.communication}%</span>
+                  </div>
+                  <Progress value={evaluation.communication} />
                 </div>
                 <div className="space-y-1">
                   <div className="flex justify-between text-xs font-medium">
                     <span className="text-muted-foreground">Grammar & Structure</span>
-                    <span>85%</span>
+                    <span>{evaluation.grammar}%</span>
                   </div>
-                  <Progress value={85} />
+                  <Progress value={evaluation.grammar} />
                 </div>
                 <div className="space-y-1">
                   <div className="flex justify-between text-xs font-medium">
-                    <span className="text-muted-foreground">Keyword Alignment</span>
-                    <span>75%</span>
+                    <span className="text-muted-foreground">Problem Solving</span>
+                    <span>{evaluation.problemSolving}%</span>
                   </div>
-                  <Progress value={75} />
+                  <Progress value={evaluation.problemSolving} />
                 </div>
               </CardContent>
             </Card>
@@ -132,9 +228,9 @@ export default function FeedbackPage({
                       S
                     </div>
                     <div>
-                      <h4 className="font-bold text-sm text-foreground">Situation &bull; Approved</h4>
+                      <h4 className="font-bold text-sm text-foreground">Situation &bull; Evaluated</h4>
                       <p className="text-muted-foreground mt-0.5 leading-relaxed">
-                        You described the project background cleanly, indicating you were working on a dashboard experiencing lag under high data loads.
+                        {evaluation.starFeedback.situation}
                       </p>
                     </div>
                   </div>
@@ -143,9 +239,9 @@ export default function FeedbackPage({
                       T
                     </div>
                     <div>
-                      <h4 className="font-bold text-sm text-foreground">Task &bull; Approved</h4>
+                      <h4 className="font-bold text-sm text-foreground">Task &bull; Evaluated</h4>
                       <p className="text-muted-foreground mt-0.5 leading-relaxed">
-                        Your role was clear: refactor component loading routes, migrate styles to tailwind variables, and verify layout responsiveness.
+                        {evaluation.starFeedback.task}
                       </p>
                     </div>
                   </div>
@@ -154,20 +250,20 @@ export default function FeedbackPage({
                       A
                     </div>
                     <div>
-                      <h4 className="font-bold text-sm text-foreground">Action &bull; Approved</h4>
+                      <h4 className="font-bold text-sm text-foreground">Action &bull; Evaluated</h4>
                       <p className="text-muted-foreground mt-0.5 leading-relaxed">
-                        You detailed specific tools like dynamic imports (lazy loading) and code-splitting packages to speed up initial layouts.
+                        {evaluation.starFeedback.action}
                       </p>
                     </div>
                   </div>
                   <div className="p-5 flex gap-4 items-start">
-                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 font-bold">
+                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-indigo-600 font-bold">
                       R
                     </div>
                     <div>
-                      <h4 className="font-bold text-sm text-foreground">Result &bull; Action Required</h4>
+                      <h4 className="font-bold text-sm text-foreground">Result &bull; Evaluated</h4>
                       <p className="text-muted-foreground mt-0.5 leading-relaxed">
-                        Your answer lacked quantitative evidence of improvement. Instead of saying &ldquo;it loaded faster,&rdquo; say &ldquo;it reduced JavaScript bundle weight by 45% and improved PageSpeed score from 68 to 92.&rdquo;
+                        {evaluation.starFeedback.result}
                       </p>
                     </div>
                   </div>
@@ -186,33 +282,33 @@ export default function FeedbackPage({
               </CardHeader>
               <CardContent className="p-0 border-t border-border/40">
                 <div className="divide-y divide-border/60 text-xs">
-                  <div className="p-4 flex gap-3 items-start">
-                    <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-semibold text-foreground">Next.js Server Components hydration cost</p>
-                      <p className="text-muted-foreground mt-0.5">
-                        In Question 1, you missed stating that React Server Components do not ship hydration JavaScript to the client. Mentioning this directly raises your technical precision metric.
-                      </p>
+                  {/* Strengths */}
+                  {evaluation.strengths.map((str, idx) => (
+                    <div key={`str-${idx}`} className="p-4 flex gap-3 items-start">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-foreground">Strength: {str}</p>
+                      </div>
                     </div>
-                  </div>
-                  <div className="p-4 flex gap-3 items-start">
-                    <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-semibold text-foreground">Virtual DOM Reconciliation terminology</p>
-                      <p className="text-muted-foreground mt-0.5">
-                        Use the phrase &ldquo;React fiber node tree diffing&rdquo; instead of general &ldquo;comparisons&rdquo; when describing virtual rendering reconciliations.
-                      </p>
+                  ))}
+                  {/* Weaknesses */}
+                  {evaluation.weaknesses.map((weak, idx) => (
+                    <div key={`weak-${idx}`} className="p-4 flex gap-3 items-start">
+                      <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-foreground">Area to Improve: {weak}</p>
+                      </div>
                     </div>
-                  </div>
-                  <div className="p-4 flex gap-3 items-start">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-semibold text-muted-foreground line-through">Pacing & delivery speed</p>
-                      <p className="text-muted-foreground/60 mt-0.5">
-                        Your speaking pace was 135 words per minute. This falls exactly within the professional, easy-to-understand delivery speed.
-                      </p>
+                  ))}
+                  {/* Improvement Plan */}
+                  {evaluation.improvementPlan.map((plan, idx) => (
+                    <div key={`plan-${idx}`} className="p-4 flex gap-3 items-start animate-in fade-in duration-200">
+                      <Lightbulb className="h-4 w-4 text-indigo-500 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-foreground">Recommendation: {plan}</p>
+                      </div>
                     </div>
-                  </div>
+                  ))}
                 </div>
               </CardContent>
             </Card>

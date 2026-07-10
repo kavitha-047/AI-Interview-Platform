@@ -14,7 +14,6 @@ import {
   BrainCircuit, 
   Sparkles, 
   FileSearch, 
-  ShieldCheck, 
   Video, 
   Activity, 
   ChevronDown, 

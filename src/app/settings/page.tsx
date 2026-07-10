@@ -1,33 +1,128 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { CheckCircle2, User, Sliders, Shield, Bell } from "lucide-react";
+import { CheckCircle2, User, Sliders, AlertCircle } from "lucide-react";
+import { useAuth } from "@/context/auth-context";
+import { db } from "@/lib/firebase/firebase";
+import { doc, getDoc, setDoc } from "firebase/firestore";
+import { Skeleton } from "@/components/ui/skeleton";
+import { handleAppError } from "@/lib/utils/error-handler";
 
 export default function SettingsPage() {
+  const { user, loading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<"profile" | "coaching">("profile");
-  const [name, setName] = useState("Jane Doe");
-  const [email, setEmail] = useState("jane.doe@example.com");
-  const [targetRole, setTargetRole] = useState("Senior Frontend Engineer");
-  const [difficulty, setDifficulty] = useState("medium");
-  const [followUp, setFollowUp] = useState("challenging");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [targetRole, setTargetRole] = useState("");
+  const [difficulty, setDifficulty] = useState("");
+  const [followUp, setFollowUp] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [pageLoading, setPageLoading] = useState(true);
 
-  const handleSave = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      const timer = setTimeout(() => setPageLoading(false), 0);
+      return () => clearTimeout(timer);
+    }
+
+    const loadData = async () => {
+      try {
+        setErrorMsg(null);
+
+        // Fetch User Info
+        const userDocRef = doc(db, "users", user.uid);
+        const userDocSnap = await getDoc(userDocRef);
+        if (userDocSnap.exists()) {
+          const uData = userDocSnap.data();
+          setName(uData.name || "");
+          setEmail(uData.email || user.email || "");
+          setTargetRole(uData.targetRole || "");
+        } else {
+          setName(user.displayName || "");
+          setEmail(user.email || "");
+          setTargetRole("");
+        }
+
+        // Fetch Coach Preferences settings/{uid}
+        const settingsDocRef = doc(db, "settings", user.uid);
+        const settingsDocSnap = await getDoc(settingsDocRef);
+        if (settingsDocSnap.exists()) {
+          const sData = settingsDocSnap.data();
+          setDifficulty(sData.difficulty || "medium");
+          setFollowUp(sData.followUp || "challenging");
+        } else {
+          setDifficulty("medium");
+          setFollowUp("challenging");
+        }
+      } catch (err) {
+        console.error("Failed to load settings:", err);
+        const parsed = handleAppError(err);
+        setErrorMsg(parsed.friendlyMessage);
+      } finally {
+        setPageLoading(false);
+      }
+    };
+
+    loadData();
+  }, [user, authLoading]);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) return;
     setIsSaving(true);
+    setErrorMsg(null);
+    setToastMessage(null);
 
-    setTimeout(() => {
-      setIsSaving(false);
-      setToastMessage("Settings successfully updated and saved locally.");
+    try {
+      // 1. Update user profile details
+      const userDocRef = doc(db, "users", user.uid);
+      await setDoc(userDocRef, {
+        id: user.uid,
+        name,
+        email,
+        targetRole,
+      }, { merge: true });
+
+      // 2. Update coach settings
+      const settingsDocRef = doc(db, "settings", user.uid);
+      await setDoc(settingsDocRef, {
+        id: user.uid,
+        difficulty,
+        followUp,
+      }, { merge: true });
+
+      setToastMessage("Settings successfully updated and saved.");
       setTimeout(() => setToastMessage(null), 3000);
-    }, 1000);
+    } catch (err) {
+      console.error("Failed to save settings:", err);
+      const parsed = handleAppError(err);
+      setErrorMsg(parsed.friendlyMessage);
+    } finally {
+      setIsSaving(false);
+    }
   };
+
+  if (pageLoading) {
+    return (
+      <DashboardShell>
+        <div className="space-y-8 animate-pulse max-w-4xl mx-auto">
+          <div className="space-y-2">
+            <Skeleton className="h-8 w-64" />
+            <Skeleton className="h-4 w-96" />
+          </div>
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-96 w-full" />
+        </div>
+      </DashboardShell>
+    );
+  }
 
   return (
     <DashboardShell>
@@ -44,6 +139,13 @@ export default function SettingsPage() {
           <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 p-4 rounded-lg flex items-center gap-2 text-xs font-semibold animate-in slide-in-from-top-4 duration-300">
             <CheckCircle2 className="h-4 w-4 text-emerald-500" />
             <span>{toastMessage}</span>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 p-4 rounded-lg flex items-center gap-2 text-xs font-semibold animate-in slide-in-from-top-4 duration-300">
+            <AlertCircle className="h-4 w-4 text-red-500 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
         )}
 

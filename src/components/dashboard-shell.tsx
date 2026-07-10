@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { logout } from "@/lib/firebase/auth";
+import { useAuth } from "@/context/auth-context";
+import { db } from "@/lib/firebase/firebase";
+import { doc, getDoc } from "firebase/firestore";
 import {
   LayoutDashboard,
   FileText,
@@ -15,9 +19,7 @@ import {
   Settings,
   LogOut,
   Menu,
-  X,
-  User,
-  Sparkles
+  X
 } from "lucide-react";
 
 interface DashboardShellProps {
@@ -29,6 +31,41 @@ export function DashboardShell({ children }: DashboardShellProps) {
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const { user } = useAuth();
+  const [userName, setUserName] = useState("");
+  const [userEmail, setUserEmail] = useState("");
+
+  useEffect(() => {
+    if (!user) return;
+    const timer = setTimeout(() => {
+      setUserEmail(user.email || "");
+    }, 0);
+
+    const loadUserProfile = async () => {
+      try {
+        const userDocRef = doc(db, "users", user.uid);
+        const docSnap = await getDoc(userDocRef);
+        if (docSnap.exists()) {
+          setUserName(docSnap.data().name || "");
+        } else {
+          setUserName(user.displayName || "");
+        }
+      } catch (err) {
+        console.error("Failed to load user profile in shell:", err);
+      }
+    };
+
+    loadUserProfile();
+    return () => clearTimeout(timer);
+  }, [user]);
+
+  const getInitials = (fullName: string) => {
+    if (!fullName) return "U";
+    const parts = fullName.trim().split(/\s+/);
+    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
+
   const navigationItems = [
     { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
     { name: "Resume Parsing", href: "/resume", icon: FileText },
@@ -38,9 +75,13 @@ export function DashboardShell({ children }: DashboardShellProps) {
     { name: "Settings", href: "/settings", icon: Settings },
   ];
 
-  const handleLogout = () => {
-    // Simulate clear session
-    router.push("/");
+  const handleLogout = async () => {
+    const { error } = await logout();
+    if (!error) {
+      router.push("/");
+    } else {
+      console.error("Firebase logout failed:", error);
+    }
   };
 
   const getPageTitle = () => {
@@ -105,11 +146,11 @@ export function DashboardShell({ children }: DashboardShellProps) {
         <div className="p-4 border-t border-border space-y-4">
           <div className="flex items-center gap-3 px-2 py-1.5">
             <div className="h-8 w-8 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 font-bold flex items-center justify-center text-xs">
-              JD
+              {getInitials(userName || user?.displayName || "")}
             </div>
             <div className="flex-1 overflow-hidden text-xs">
-              <p className="font-semibold truncate text-foreground">Jane Doe</p>
-              <p className="text-muted-foreground truncate">jane@example.com</p>
+              <p className="font-semibold truncate text-foreground">{userName || user?.displayName || "Candidate"}</p>
+              <p className="text-muted-foreground truncate">{userEmail || "user@example.com"}</p>
             </div>
           </div>
           <Button
@@ -226,11 +267,11 @@ export function DashboardShell({ children }: DashboardShellProps) {
             <div className="p-4 border-t border-border space-y-4">
               <div className="flex items-center gap-3 px-2 py-1.5">
                 <div className="h-8 w-8 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 font-bold flex items-center justify-center text-xs">
-                  JD
+                  {getInitials(userName || user?.displayName || "")}
                 </div>
                 <div className="flex-1 overflow-hidden text-xs">
-                  <p className="font-semibold truncate text-foreground">Jane Doe</p>
-                  <p className="text-muted-foreground truncate">jane@example.com</p>
+                  <p className="font-semibold truncate text-foreground">{userName || user?.displayName || "Candidate"}</p>
+                  <p className="text-muted-foreground truncate">{userEmail || "user@example.com"}</p>
                 </div>
               </div>
               <Button

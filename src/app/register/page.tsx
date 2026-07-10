@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { registerWithEmail } from "@/lib/firebase/auth";
+import { addDocument } from "@/lib/firebase/firestore";
 
 const registerSchema = z.object({
   name: z.string().min(2, { message: "Name must be at least 2 characters." }),
@@ -22,6 +24,7 @@ type RegisterFormValues = z.infer<typeof registerSchema>;
 export default function RegisterPage() {
   const router = useRouter();
   const [isLoading, setIsLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const {
     register,
@@ -36,13 +39,54 @@ export default function RegisterPage() {
     },
   });
 
-  const onSubmit = (data: RegisterFormValues) => {
+  const onSubmit = async (data: RegisterFormValues) => {
     setIsLoading(true);
-    // Simulate API registration call
-    setTimeout(() => {
+    setAuthError(null);
+
+    const { user, error } = await registerWithEmail(data.email, data.password);
+    
+    if (error) {
+      setAuthError(error);
       setIsLoading(false);
+      return;
+    }
+
+    if (user) {
+      // 1. Create a user record in the 'users' collection
+      const userProfileResult = await addDocument(
+        "users",
+        {
+          id: user.uid,
+          name: data.name,
+          email: data.email,
+          targetRole: "", // Initialize as empty target role
+        },
+        user.uid
+      );
+
+      if (userProfileResult.error) {
+        console.error("Firestore user creation failed:", userProfileResult.error);
+      }
+
+      // 2. Initialize default user settings in the 'settings' collection
+      const userSettingsResult = await addDocument(
+        "settings",
+        {
+          id: user.uid,
+          userId: user.uid,
+          difficulty: "medium",
+          followUp: "challenging",
+          followUpAggressiveness: "challenging", // Keep for compatibility
+        },
+        user.uid
+      );
+
+      if (userSettingsResult.error) {
+        console.error("Firestore settings initialization failed:", userSettingsResult.error);
+      }
+
       router.push("/dashboard");
-    }, 1200);
+    }
   };
 
   return (
@@ -80,6 +124,12 @@ export default function RegisterPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {authError && (
+                <div className="bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 p-3 rounded-lg text-xs font-medium">
+                  {authError}
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
                   Full Name
